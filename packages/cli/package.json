@@ -1,0 +1,13 @@
+{
+  "name": "confidential-vault-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "interact": "bash script/interact.sh"
+  },
+  "dependencies": {
+    "seismic-viem": "latest",
+    "viem": "^2.0.0"
+  }
+}
