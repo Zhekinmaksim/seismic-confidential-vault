@@ -1,11 +1,9 @@
-import { createWalletClient, createPublicClient, http, parseAbi } from "viem";
+import { createPublicClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { seismicDevnet } from "seismic-viem/chains";
-import { walletActionsSeismic } from "seismic-viem";
-
-// -----------------------------------------------------------------------
-//  Configuration
-// -----------------------------------------------------------------------
+import {
+  seismicTestnet,
+  createShieldedWalletClient,
+} from "seismic-viem";
 
 const RPC_URL = process.env.RPC_URL || "https://node-2.seismicdev.net/rpc";
 const PRIVKEY = process.env.PRIVKEY;
@@ -13,45 +11,83 @@ const CONTRACT_ADDRESS = process.env.CONTRACT_ADDRESS;
 
 if (!PRIVKEY || !CONTRACT_ADDRESS) {
   console.error("ERROR: Set PRIVKEY and CONTRACT_ADDRESS environment variables");
-  console.error("  export PRIVKEY=0x...");
-  console.error("  export CONTRACT_ADDRESS=0x...");
   process.exit(1);
 }
 
-// -----------------------------------------------------------------------
-//  ABI (only the functions we use)
-// -----------------------------------------------------------------------
-
-const VAULT_ABI = parseAbi([
-  "function storeSecret(suint256 _secret, string _label) external",
-  "function updateSecret(uint256 _index, suint256 _newSecret) external",
-  "function deleteSecret(uint256 _index) external",
-  "function getSecret(uint256 _index) external view returns (suint256)",
-  "function getLabel(uint256 _index) external view returns (string)",
-  "function getEntryCount() external view returns (suint256)",
-  "function getTotalOps() external view returns (suint256)",
-]);
-
-// -----------------------------------------------------------------------
-//  Setup clients
-// -----------------------------------------------------------------------
+const VAULT_ABI = [
+  {
+    name: "storeSecret",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "_secret", type: "suint256" },
+      { name: "_label",  type: "string"   },
+    ],
+    outputs: [],
+  },
+  {
+    name: "updateSecret",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "_index",     type: "uint256"  },
+      { name: "_newSecret", type: "suint256" },
+    ],
+    outputs: [],
+  },
+  {
+    name: "deleteSecret",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "_index", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    name: "getSecret",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "_index", type: "uint256" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    name: "getLabel",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "_index", type: "uint256" }],
+    outputs: [{ name: "", type: "string" }],
+  },
+  {
+    name: "getEntryCount",
+    type: "function",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    name: "getTotalOps",
+    type: "function",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+] as const;
 
 const account = privateKeyToAccount(PRIVKEY as `0x${string}`);
 
-const walletClient = createWalletClient({
+const walletClient = await createShieldedWalletClient({
   account,
-  chain: seismicDevnet,
-  transport: http(RPC_URL),
-}).extend(walletActionsSeismic());
-
-const publicClient = createPublicClient({
-  chain: seismicDevnet,
+  chain: seismicTestnet,
   transport: http(RPC_URL),
 });
 
-// -----------------------------------------------------------------------
-//  Main interaction flow
-// -----------------------------------------------------------------------
+const publicClient = createPublicClient({
+  chain: seismicTestnet,
+  transport: http(RPC_URL),
+});
+
+// Хелпер для читающих вызовов — использует walletClient.readContract
+// чтобы msg.sender был правильным (подписанный read)
+const w = walletClient as any;
 
 async function main() {
   console.log("=".repeat(50));
@@ -61,9 +97,8 @@ async function main() {
   console.log(`  Contract: ${CONTRACT_ADDRESS}`);
   console.log("");
 
-  // 1. Store three encrypted secrets
   console.log("[1/6] Storing secret #0 (label: 'gmail-password')...");
-  let tx = await walletClient.writeContract({
+  let tx = await w.writeContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "storeSecret",
@@ -73,7 +108,7 @@ async function main() {
   console.log("  -> tx:", tx);
 
   console.log("[2/6] Storing secret #1 (label: 'ssh-key-hash')...");
-  tx = await walletClient.writeContract({
+  tx = await w.writeContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "storeSecret",
@@ -82,9 +117,10 @@ async function main() {
   await publicClient.waitForTransactionReceipt({ hash: tx });
   console.log("  -> tx:", tx);
 
-  // 2. Read back the secrets (shielded reads)
-  console.log("[3/6] Reading secret #0 (shielded read)...");
-  const secret0 = await publicClient.readContract({
+  // Для чтения используем walletClient.readContract — он подписывает запрос
+  // чтобы контракт знал msg.sender и мог вернуть зашифрованные данные
+  console.log("[3/6] Reading secret #0 (signed read)...");
+  const secret0 = await w.readContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "getSecret",
@@ -100,9 +136,8 @@ async function main() {
   });
   console.log(`  -> label  #0 = "${label0}"`);
 
-  // 3. Update a secret
-  console.log("[4/6] Updating secret #0 to new value...");
-  tx = await walletClient.writeContract({
+  console.log("[4/6] Updating secret #0...");
+  tx = await w.writeContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "updateSecret",
@@ -111,9 +146,8 @@ async function main() {
   await publicClient.waitForTransactionReceipt({ hash: tx });
   console.log("  -> tx:", tx);
 
-  // 4. Verify updated value
-  console.log("[5/6] Reading updated secret #0...");
-  const updatedSecret = await publicClient.readContract({
+  console.log("[5/6] Reading updated secret #0 (signed read)...");
+  const updatedSecret = await w.readContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "getSecret",
@@ -121,9 +155,8 @@ async function main() {
   });
   console.log(`  -> secret #0 = ${updatedSecret} (should be 999999)`);
 
-  // 5. Check entry count
-  console.log("[6/6] Reading entry count (shielded)...");
-  const count = await publicClient.readContract({
+  console.log("[6/6] Reading entry count (signed read)...");
+  const count = await w.readContract({
     address: CONTRACT_ADDRESS as `0x${string}`,
     abi: VAULT_ABI,
     functionName: "getEntryCount",
